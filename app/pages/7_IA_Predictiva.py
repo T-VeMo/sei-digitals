@@ -22,6 +22,7 @@ Para preguntas del pronóstico usa la sección DATOS: los totales ya vienen calc
 # AQUÍ VA (NUEVO): la siguiente línea
 En DATOS está el contenido de las tablas tal cual. Cuando pidan facturas u otros registros, muéstralos con el nombre de la tabla, número de documento, fecha y monto, sin inventar nada.
 Si lo que piden no está en los datos, dilo tal cual.
+Cuando pidan información de un cliente, incluye siempre: sus datos, todos sus proyectos y todas las facturas de venta asociadas a esos proyectos (número de documento, fecha, neto, IVA, total y estado).
 Si la pregunta no tiene que ver con el negocio, responde en una frase y vuelve al tema.
 Siempre entregar todo ordenado si es posible en una tabla necesariamente para mostrar datos o correos, numeros de teléfono, etc. No inventes datos, solo muestra lo que está en la base de datos."""
 
@@ -138,6 +139,7 @@ def responder_con_openrouter(prompt, contexto, historial):
             model="nvidia/nemotron-3-ultra-550b-a55b:free",
             messages=mensajes,
             max_tokens=2000,
+            temperature=0,
         )
         seg = time.perf_counter() - inicio
         st.session_state.ultimo_tiempo = round(seg, 2)
