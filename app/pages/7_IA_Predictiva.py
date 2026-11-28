@@ -119,11 +119,7 @@ Detalle día a día:
 {diario}
 
 Facturación real de los últimos meses:
-{hist}
-
-CONTENIDO DE LA BASE DE DATOS (tal cual):
-{leer_tablas()}"""
-
+{hist}"""
 
 def responder_con_openrouter(prompt, contexto, historial):
     api_key = os.getenv("OPENROUTER_API_KEY")
@@ -139,7 +135,7 @@ def responder_con_openrouter(prompt, contexto, historial):
     try:
         inicio = time.perf_counter()
         resp = client.chat.completions.create(
-            model="nvidia/nemotron-3.5-super-vl:free",
+            model="nvidia/nemotron-3-ultra-550b-a55b:free",
             messages=mensajes,
             max_tokens=2000,
         )
@@ -162,6 +158,9 @@ def responder_con_ia(prompt):
         )
     else:
         contexto = construir_contexto(futuro, st.session_state.df_hist)
+
+    contexto += "\n\nCONTENIDO DE LA BASE DE DATOS (tal cual):\n" + leer_tablas()
+
     historial = [
         {"role": m["role"], "content": m["content"]}
         for m in st.session_state.messages[-10:]
