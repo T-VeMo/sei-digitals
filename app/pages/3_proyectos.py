@@ -186,6 +186,46 @@ def buscar_factura_compra(factura):
         f"{factura.nro_documento} "
         f"{nombre_proveedor}"
     )
+    
+def buscar_proyecto(proyecto):
+    cliente = clientes_por_rut.get(
+        proyecto.rut_cliente
+    )
+
+    nombre_cliente = (
+        cliente.razon_social if cliente else ""
+    )
+
+    return (
+        f"{proyecto.id_proyecto} "
+        f"{proyecto.nombre} "
+        f"{proyecto.rut_cliente} "
+        f"{nombre_cliente}"
+    )
+
+
+def buscar_presupuesto(presupuesto):
+    proyecto = proyectos_por_id.get(
+        presupuesto.id_proyecto
+    )
+
+    cliente = (
+        clientes_por_rut.get(proyecto.rut_cliente)
+        if proyecto
+        else None
+    )
+
+    nombre_proyecto = proyecto.nombre if proyecto else ""
+
+    nombre_cliente = (
+        cliente.razon_social if cliente else ""
+    )
+
+    return (
+        f"{presupuesto.id_presupuesto} "
+        f"{nombre_proyecto} "
+        f"{nombre_cliente}"
+    )
  
 def paginar_registros(
     registros,
@@ -205,7 +245,7 @@ def paginar_registros(
 
     # BUSCADOR
     busqueda = st.text_input(
-        "Buscar factura",
+        "Buscar",
         placeholder=placeholder,
         key=clave_busqueda,
         on_change=reiniciar_pagina,
@@ -222,7 +262,7 @@ def paginar_registros(
     total_registros = len(registros)
 
     if total_registros == 0:
-        st.info("No se encontraron facturas.")
+        st.info("No se encontraron registros.")
         return []
 
     total_paginas = max(
@@ -451,7 +491,15 @@ with tab_proyectos:
     if not proyectos:
         st.info("Todavía no hay proyectos registrados.")
     else:
-        for proyecto in proyectos:
+        proyectos_pagina = paginar_registros(
+            proyectos,
+            clave="proyectos",
+            por_pagina=10,
+            funcion_busqueda=buscar_proyecto,
+            placeholder="Buscar por ID, nombre, cliente o RUT..."
+        )
+
+        for proyecto in proyectos_pagina:
             cliente = clientes_por_rut.get(proyecto.rut_cliente)
 
             presupuestos_proyecto = [
@@ -792,7 +840,7 @@ with tab_proyectos:
                         )
                         st.exception(error)
                         
-        st.divider()
+                st.divider()
         st.subheader("Facturas de compra sin proyecto asociado")
 
         compras_independientes = [
@@ -801,30 +849,64 @@ with tab_proyectos:
         ]
 
         if compras_independientes:
-            for factura in compras_independientes:
-                proveedor = proveedores_por_rut.get(
-                    factura.rut_proveedor
+            with st.expander(
+                f"Facturas sin proyecto "
+                f"({len(compras_independientes)})",
+                expanded=False,
+            ):
+                compras_independientes_pagina = paginar_registros(
+                    compras_independientes,
+                    clave="compras_independientes",
+                    por_pagina=10,
+                    funcion_busqueda=buscar_factura_compra,
+                    placeholder="Buscar por número o proveedor..."
                 )
 
-                nombre_proveedor = (
-                    proveedor.razon_social
-                    if proveedor
-                    else factura.proveedor or factura.rut_proveedor
-                )
+                for factura in compras_independientes_pagina:
+                    proveedor = proveedores_por_rut.get(
+                        factura.rut_proveedor
+                    )
 
-                st.markdown(
-                    f"**Factura #{factura.nro_documento}** — "
-                    f"{nombre_proveedor}"
-                )
+                    nombre_proveedor = (
+                        proveedor.razon_social
+                        if proveedor
+                        else factura.proveedor or factura.rut_proveedor
+                    )
 
-                st.write(f"**RUT:** {factura.rut_proveedor}")
-                st.write(f"**Fecha:** {factura.fecha_compra}")
-                st.write(f"**Total neto:** {formato_clp(factura.total_neto)}")
-                st.write(f"**IVA:** {formato_clp(factura.iva)}")
-                st.write(f"**Total:** {formato_clp(factura.total)}")
-                st.write(f"**Estado de pago:** {factura.estado_pago}")
+                    st.markdown(
+                        f"**Factura #{factura.nro_documento}** — "
+                        f"{nombre_proveedor}"
+                    )
 
-                st.divider()
+                    st.write(
+                        f"**RUT:** {factura.rut_proveedor}"
+                    )
+                    st.write(
+                        f"**Fecha:** {factura.fecha_compra}"
+                    )
+                    st.write(
+                        f"**Total neto:** {formato_clp(factura.total_neto)}"
+                    )
+                    st.write(
+                        f"**IVA:** {formato_clp(factura.iva)}"
+                    )
+                    st.write(
+                        f"**Total:** {formato_clp(factura.total)}"
+                    )
+                    st.write(
+                        f"**Estado de pago:** {factura.estado_pago}"
+                    )
+
+                    st.divider()
+        else:
+            st.caption(
+                "No hay facturas de compra sin proyecto asociado."
+            )
+
+        compras_independientes = [
+            factura for factura in facturas_compra
+            if factura.id_presupuesto is None
+        ]
 # ==========================================================
 # PESTAÑA 2: PRESUPUESTOS
 # ==========================================================
@@ -936,7 +1018,14 @@ with tab_presupuesto:
     if not presupuestos:
         st.info("Todavía no hay presupuestos registrados.")
     else:
-        for presupuesto in presupuestos:
+        presupuestos_pagina = paginar_registros(
+            presupuestos,
+            clave="presupuestos",
+            por_pagina=10,
+            funcion_busqueda=buscar_presupuesto,
+            placeholder="Buscar por ID, proyecto o cliente..."
+        )
+        for presupuesto in presupuestos_pagina:
             proyecto = proyectos_por_id.get(presupuesto.id_proyecto)
 
             with st.expander(
