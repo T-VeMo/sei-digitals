@@ -81,7 +81,7 @@ def entrenar_prophet(df):
     return model, forecast, forecast_futuro
 
 
-TABLAS_IA = ["cliente", "proveedor", "proyecto", "presupuesto", "factura_venta", "factura_compra"]
+TABLAS_IA = ["cliente", "proveedor", "proyecto", "presupuesto", "factura_venta", "factura_compra","rendicion_gastos"]
 
 
 @st.cache_data(ttl=60)
@@ -257,7 +257,7 @@ if prompt := st.chat_input("Ej: ¿Cómo se ve el flujo de ventas en los próximo
         st.markdown(prompt)
 
     with st.chat_message("assistant"):
-        with st.spinner("Analizando el pronóstico..."):
+        with st.spinner("Pensando..."):
             respuesta = responder_con_ia(prompt)
         st.markdown(texto_seguro(respuesta))
         t = st.session_state.get("ultimo_tiempo")
