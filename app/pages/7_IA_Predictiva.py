@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 from openai import OpenAI
 from datetime import date
 import streamlit as st
+import time
 
 load_dotenv()
 
@@ -21,7 +22,10 @@ Para preguntas del pronóstico usa la sección DATOS: los totales ya vienen calc
 # AQUÍ VA (NUEVO): la siguiente línea
 En DATOS está el contenido de las tablas tal cual. Cuando pidan facturas u otros registros, muéstralos con el nombre de la tabla, número de documento, fecha y monto, sin inventar nada.
 Si lo que piden no está en los datos, dilo tal cual.
-Si la pregunta no tiene que ver con el negocio, responde en una frase y vuelve al tema."""
+Cuando pidan información de un cliente, incluye siempre: sus datos, todos sus proyectos y todas las facturas de venta asociadas a esos proyectos (número de documento, fecha, neto, IVA, total y estado).
+Si la pregunta no tiene que ver con el negocio, responde en una frase y vuelve al tema.
+Siempre entregar todo ordenado si es posible en una tabla necesariamente para mostrar datos o correos, numeros de teléfono, etc. No inventes datos, solo muestra lo que está en la base de datos."""
+
 
 @st.cache_resource
 def get_engine():
@@ -55,14 +59,20 @@ def cargar_historial():
 
 def entrenar_prophet(df):
     model = Prophet(
-        yearly_seasonality=True,
-        weekly_seasonality=True,
+        yearly_seasonality=False,
+        weekly_seasonality=False,
         daily_seasonality=False,
+        changepoint_prior_scale=0.01,
+        interval_width=0.95,
     )
     model.fit(df)
 
     future = model.make_future_dataframe(periods=HORIZONTE_DIAS)
     forecast = model.predict(future)
+
+    # una venta no puede ser negativa
+    for c in ("yhat", "yhat_lower", "yhat_upper"):
+        forecast[c] = forecast[c].clip(lower=0)
 
     # Solo las fechas futuras (después del último dato real)
     ultima_fecha_real = df["ds"].max()
@@ -70,7 +80,9 @@ def entrenar_prophet(df):
 
     return model, forecast, forecast_futuro
 
+
 TABLAS_IA = ["cliente", "proveedor", "proyecto", "presupuesto", "factura_venta", "factura_compra"]
+
 
 @st.cache_data(ttl=60)
 def leer_tablas(limite=100):
@@ -83,6 +95,7 @@ def leer_tablas(limite=100):
             except Exception as e:
                 bloques.append(f"TABLA {tabla}: no se pudo leer ({e})")
     return "\n".join(bloques)
+
 
 def construir_contexto(futuro, historial):
     total = futuro["yhat"].sum()
@@ -107,10 +120,7 @@ Detalle día a día:
 {diario}
 
 Facturación real de los últimos meses:
-{hist}
-
-CONTENIDO DE LA BASE DE DATOS (tal cual):
-{leer_tablas()}"""
+{hist}"""
 
 def responder_con_openrouter(prompt, contexto, historial):
     api_key = os.getenv("OPENROUTER_API_KEY")
@@ -124,16 +134,22 @@ def responder_con_openrouter(prompt, contexto, historial):
     mensajes.append({"role": "user", "content": prompt})
 
     try:
+        inicio = time.perf_counter()
         resp = client.chat.completions.create(
-            model="nvidia/nemotron-3.5-super-vl:free",
+            model="nvidia/nemotron-3-ultra-550b-a55b:free",
             messages=mensajes,
             max_tokens=2000,
+            temperature=0,
         )
+        seg = time.perf_counter() - inicio
+        st.session_state.ultimo_tiempo = round(seg, 2)
         return resp.choices[0].message.content
     except Exception as e:
         return f"No pude consultar al modelo: {e}"
 
+
 def responder_con_ia(prompt):
+    st.session_state.ultimo_tiempo = None
     futuro = st.session_state.forecast_futuro
     hay_pronostico = (futuro is not None and not futuro.empty and st.session_state.df_hist is not None)
 
@@ -144,12 +160,40 @@ def responder_con_ia(prompt):
         )
     else:
         contexto = construir_contexto(futuro, st.session_state.df_hist)
+
+    contexto += "\n\nCONTENIDO DE LA BASE DE DATOS (tal cual):\n" + leer_tablas()
+
     historial = [
         {"role": m["role"], "content": m["content"]}
         for m in st.session_state.messages[-10:]
         if m["role"] in ("user", "assistant")
     ]
     return responder_con_openrouter(prompt, contexto, historial)
+
+
+def texto_seguro(texto):
+    return texto.replace("$", "\\$")
+
+
+def graficar_pronostico(model, forecast_completo, df_hist):
+    ultima = df_hist["ds"].max()
+    fin = forecast_completo["ds"].max()
+
+    fig = model.plot(forecast_completo)
+    ax = fig.axes[0]
+
+    ax.axvspan(ultima, fin, color="#FFF4D6", alpha=0.6, zorder=0)
+    ax.axvline(ultima, color="#555555", linestyle="--", linewidth=1)
+    top = ax.get_ylim()[1]
+    ax.set_ylim(bottom=0, top=top)
+    ax.text(ultima, top * 0.98, "Último dato real  ", fontsize=9, color="#555", va="top", ha="right")
+    ax.text(ultima, top * 0.98, "  Predicción →", fontsize=9, color="#555", va="top", ha="left")
+
+    ax.set_title("Ventas reales y predicción a 30 días", fontsize=14, loc="left")
+    ax.set_xlabel("Fecha")
+    ax.set_ylabel("Ventas (CLP)")
+    return fig
+
 
 # --- INTERFAZ ---
 st.title("Módulo de IA Predictiva")
@@ -181,21 +225,24 @@ if st.button("🚀 Generar Predicción con IA", type="primary"):
             st.error(f"Ocurrió un error al procesar el modelo: {e}")
 
 if st.session_state.forecast_completo is not None:
-    fig, ax = plt.subplots(figsize=(10, 5))
-    st.session_state.model.plot(st.session_state.forecast_completo, ax=ax)
-    ax.set_title("Pronóstico de Ventas — Prophet", fontsize=14)
-    ax.set_xlabel("Fecha")
-    ax.set_ylabel("Monto / Total")
+    fig = graficar_pronostico(
+        st.session_state.model,
+        st.session_state.forecast_completo,
+        st.session_state.df_hist,
+    )
     st.pyplot(fig)
     plt.close(fig)
+    ultima = st.session_state.df_hist["ds"].max()
+    st.caption(f"Datos reales hasta: {ultima:%Y-%m-%d}")
+    if (pd.Timestamp.today() - ultima).days > 60:
+        st.warning("Los datos reales terminan hace más de 60 días: el pronóstico parte desde esa fecha, no desde hoy.")
 
 st.divider()
 st.subheader("Asistente IA - Consultas sobre el Pronostico")
-st.markdown("Preguntale al asistente sobre las tendencias o el flujo de ventas basado en el pronóstico generado por Prophet.")
 
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
-        st.markdown(message["content"])
+        st.markdown(texto_seguro(message["content"]))
 
 if prompt := st.chat_input("Ej: ¿Cómo se ve el flujo de ventas en los próximos 5 días?"):
     st.session_state.messages.append({"role": "user", "content": prompt})
@@ -205,6 +252,9 @@ if prompt := st.chat_input("Ej: ¿Cómo se ve el flujo de ventas en los próximo
     with st.chat_message("assistant"):
         with st.spinner("Analizando el pronóstico..."):
             respuesta = responder_con_ia(prompt)
-        st.markdown(respuesta)
+        st.markdown(texto_seguro(respuesta))
+        t = st.session_state.get("ultimo_tiempo")
+        if t is not None:
+            st.caption(f"Tiempo de respuesta: {t} seg")
 
     st.session_state.messages.append({"role": "assistant", "content": respuesta})
