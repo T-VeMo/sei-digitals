@@ -138,12 +138,19 @@ def responder_con_openrouter(prompt, contexto, historial):
         resp = client.chat.completions.create(
             model="nvidia/nemotron-3-ultra-550b-a55b:free",
             messages=mensajes,
-            max_tokens=2000,
+            max_tokens=5000,
             temperature=0,
         )
         seg = time.perf_counter() - inicio
         st.session_state.ultimo_tiempo = round(seg, 2)
-        return resp.choices[0].message.content
+        eleccion = resp.choices[0]
+        if not eleccion.message.content:
+            return (
+                "El modelo no delvolvió texto "
+                f"(Motivo: {eleccion.finish_reason}). "
+                "Intenta con una pregunta más corta o vuelve a intentarlo."
+            )
+        return eleccion.message.content
     except Exception as e:
         return f"No pude consultar al modelo: {e}"
 
@@ -172,7 +179,7 @@ def responder_con_ia(prompt):
 
 
 def texto_seguro(texto):
-    return texto.replace("$", "\\$")
+    return (texto or "").replace("$", "\\$")
 
 
 def graficar_pronostico(model, forecast_completo, df_hist):
