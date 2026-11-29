@@ -150,6 +150,183 @@ def etiqueta_presupuesto(id_presupuesto):
         f"Presupuesto #{id_presupuesto} — "
         f"{formato_clp(presupuesto.total)}"
     )
+
+def buscar_factura_venta(factura):
+    proyecto = proyectos_por_id.get(
+        factura.id_proyecto
+    )
+
+    cliente = (
+        clientes_por_rut.get(proyecto.rut_cliente)
+        if proyecto
+        else None
+    )
+
+    nombre_cliente = (
+        cliente.razon_social if cliente else ""
+    )
+
+    return (
+        f"{factura.nro_documento} "
+        f"{nombre_cliente}"
+    )
+    
+def buscar_factura_compra(factura):
+    proveedor = proveedores_por_rut.get(
+        factura.rut_proveedor
+    )
+
+    nombre_proveedor = (
+        proveedor.razon_social
+        if proveedor
+        else factura.proveedor or ""
+    )
+
+    return (
+        f"{factura.nro_documento} "
+        f"{nombre_proveedor}"
+    )
+ 
+def paginar_registros(
+    registros,
+    clave,
+    por_pagina=10,
+    funcion_busqueda=None,
+    placeholder="Buscar registros..."
+):
+    clave_pagina = f"pagina_actual_{clave}"
+    clave_busqueda = f"busqueda_{clave}"
+
+    if clave_pagina not in st.session_state:
+        st.session_state[clave_pagina] = 1
+
+    def reiniciar_pagina():
+        st.session_state[clave_pagina] = 1
+
+    # BUSCADOR
+    busqueda = st.text_input(
+        "Buscar factura",
+        placeholder=placeholder,
+        key=clave_busqueda,
+        on_change=reiniciar_pagina,
+    ).strip().casefold()
+
+    # FILTRAR REGISTROS
+    if busqueda and funcion_busqueda is not None:
+        registros = [
+            registro
+            for registro in registros
+            if busqueda in funcion_busqueda(registro).casefold()
+        ]
+
+    total_registros = len(registros)
+
+    if total_registros == 0:
+        st.info("No se encontraron facturas.")
+        return []
+
+    total_paginas = max(
+        1,
+        (total_registros + por_pagina - 1) // por_pagina
+    )
+
+    st.session_state[clave_pagina] = max(
+        1,
+        min(
+            st.session_state[clave_pagina],
+            total_paginas
+        )
+    )
+
+    def ir_a_pagina(numero):
+        st.session_state[clave_pagina] = max(
+            1,
+            min(numero, total_paginas)
+        )
+
+    pagina = st.session_state[clave_pagina]
+
+    col1, col2, col3, col4, col5, col6 = st.columns(
+        [1, 1, 2, 1, 1, 1]
+    )
+
+    # PRIMERA PÁGINA
+    with col1:
+        st.button(
+            "⏮",
+            key=f"primera_{clave}",
+            help="Ir a la primera página",
+            disabled=pagina == 1,
+            on_click=ir_a_pagina,
+            args=(1,),
+            use_container_width=True,
+        )
+
+    # PÁGINA ANTERIOR
+    with col2:
+        st.button(
+            "◀",
+            key=f"anterior_{clave}",
+            help="Página anterior",
+            disabled=pagina == 1,
+            on_click=ir_a_pagina,
+            args=(pagina - 1,),
+            use_container_width=True,
+        )
+
+    # INGRESO MANUAL DE PÁGINA
+    with col3:
+        pagina = st.number_input(
+            "Número de página",
+            min_value=1,
+            max_value=total_paginas,
+            step=1,
+            key=clave_pagina,
+            label_visibility="collapsed",
+        )
+
+    # TOTAL DE PÁGINAS
+    with col4:
+        st.markdown(
+            f"<div style='text-align:center; padding:8px;'>"
+            f"de {total_paginas}"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+
+    # PÁGINA SIGUIENTE
+    with col5:
+        st.button(
+            "▶",
+            key=f"siguiente_{clave}",
+            help="Página siguiente",
+            disabled=pagina == total_paginas,
+            on_click=ir_a_pagina,
+            args=(pagina + 1,),
+            use_container_width=True,
+        )
+
+    # ÚLTIMA PÁGINA
+    with col6:
+        st.button(
+            "⏭",
+            key=f"ultima_{clave}",
+            help="Ir a la última página",
+            disabled=pagina == total_paginas,
+            on_click=ir_a_pagina,
+            args=(total_paginas,),
+            use_container_width=True,
+        )
+
+    inicio = (pagina - 1) * por_pagina
+    fin = min(inicio + por_pagina, total_registros)
+
+    st.caption(
+        f"Mostrando registros {inicio + 1} "
+        f"al {fin} de {total_registros}"
+    )
+
+    return registros[inicio:fin]
 # ==========================================================
 # PESTAÑA 1: PROYECTOS
 # ==========================================================
@@ -989,7 +1166,15 @@ with tab_facturacion:
         if not facturas_venta:
             st.info("Todavía no hay facturas de venta.")
         else:
-            for factura in facturas_venta:
+            facturas_venta_pagina = paginar_registros(
+                facturas_venta,
+                clave="ventas",
+                por_pagina=10,
+                funcion_busqueda=buscar_factura_venta,
+                placeholder="Buscar por número de factura o cliente..."
+            )
+
+            for factura in facturas_venta_pagina:
                 proyecto = proyectos_por_id.get(
                     factura.id_proyecto
                 )
@@ -1322,7 +1507,15 @@ with tab_facturacion:
         if not facturas_compra:
             st.info("Todavía no hay facturas de compra.")
         else:
-            for factura in facturas_compra:
+            facturas_compra_pagina = paginar_registros(
+                facturas_compra,
+                clave="compras",
+                por_pagina=10,
+                funcion_busqueda=buscar_factura_compra,
+                placeholder="Buscar por número de factura o proveedor..."
+            )
+
+            for factura in facturas_compra_pagina:
                 proveedor = proveedores_por_rut.get(
                     factura.rut_proveedor
                 )
