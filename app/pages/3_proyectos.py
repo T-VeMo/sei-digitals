@@ -40,7 +40,7 @@ def calcular_presupuesto(total_mo, total_materiales,
         "total": total,
     }
 
-
+@st.cache_data(ttl=60, show_spinner=False)
 def cargar_datos():
     with SessionLocal() as db:
         proyectos = db.scalars(
@@ -254,6 +254,7 @@ with tab_proyectos:
 
                             db.add(nuevo_proyecto)
                             db.commit()
+                            cargar_datos.clear()
 
                         st.success(
                             "Proyecto registrado correctamente."
@@ -478,6 +479,7 @@ with tab_proyectos:
                                         registro.fecha_termino = termino_edit
                                         registro.costo_total = costo_edit
                                         db.commit()
+                                        cargar_datos.clear()
 
                                         st.success(
                                             "Proyecto actualizado."
@@ -595,6 +597,7 @@ with tab_proyectos:
                                     # Finalmente, eliminar el proyecto.
                                     db.delete(registro)
                                     db.commit()
+                                    cargar_datos.clear()
 
                                     st.success(
                                         "Proyecto y registros seleccionados "
@@ -741,6 +744,7 @@ with tab_presupuesto:
 
                             db.add(presupuesto)
                             db.commit()
+                            cargar_datos.clear()
 
                         st.success("Presupuesto guardado correctamente.")
                         st.rerun()
@@ -837,6 +841,7 @@ with tab_presupuesto:
 
                                 db.delete(registro)
                                 db.commit()
+                                cargar_datos.clear()
 
                                 st.success("Presupuesto eliminado.")
                                 st.rerun()
@@ -963,6 +968,7 @@ with tab_facturacion:
                                     )
                                     db.add(factura)
                                     db.commit()
+                                    cargar_datos.clear()
 
                                     st.success(
                                         "Factura de venta registrada."
@@ -1135,6 +1141,7 @@ with tab_facturacion:
                                             registro.estado_pago = nuevo_estado
 
                                             db.commit()
+                                            cargar_datos.clear()
 
                                             st.success(
                                                 "Factura de venta modificada correctamente."
@@ -1175,6 +1182,7 @@ with tab_facturacion:
                                     # Solo se elimina su factura.
                                     db.delete(registro)
                                     db.commit()
+                                    cargar_datos.clear()
 
                                     st.success(
                                         "Factura de venta eliminada. "
@@ -1296,6 +1304,7 @@ with tab_facturacion:
 
                                     db.add(factura)
                                     db.commit()
+                                    cargar_datos.clear()
 
                                     st.success(
                                         "Factura de compra registrada."
@@ -1467,6 +1476,7 @@ with tab_facturacion:
                                                 registro.estado_pago = nuevo_estado
 
                                                 db.commit()
+                                                cargar_datos.clear()
 
                                                 st.success(
                                                     "Factura de compra modificada correctamente."
@@ -1501,6 +1511,7 @@ with tab_facturacion:
                                 if registro:
                                     db.delete(registro)
                                     db.commit()
+                                    cargar_datos.clear()
                     
                             st.success("Factura de compra eliminada.")
                             st.rerun()
