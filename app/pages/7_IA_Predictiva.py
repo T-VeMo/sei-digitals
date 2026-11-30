@@ -146,8 +146,8 @@ def obtener_esquema():
 
 def validar_sql(sql):
     s = sql.strip().rstrip(";").strip()
-    if ";" in s or not re.match(r"(?is)^select\b", s):
-        raise ValueError("Solo se permite una consulta SELECT.")
+    if ";" in s or not re.match(r"(?is)^(select|with)\b", s):
+        raise ValueError("Solo se permite una consulta de lectura (SELECT).")
     if re.search(r"(?i)\b(insert|update|delete|drop|alter|create|truncate|grant|usuario|sesion)\b", s):
         raise ValueError("La consulta usa palabras no permitidas.")
     return s
@@ -160,25 +160,47 @@ def ejecutar_sql(sql):
         return pd.read_sql_query(text(f"SELECT * FROM ({s}) q LIMIT {MAX_FILAS + 1}"), conn)
 
 
-def generar_sql(prompt, historial):
+def extraer_sql(texto):
+    # toma desde "WITH x AS (" o desde "SELECT", sin cortar las consultas con CTE
+    m = re.search(r"(?is)\b(?:with\s+\w+\s+as\s*\(|select\b).*", texto)
+    return (m.group(0) if m else texto).replace("```", "").strip()
+
+
+def generar_sql(prompt, historial, sql_fallido=None, error=None):
     client = OpenAI(base_url="https://openrouter.ai/api/v1", api_key=os.getenv("OPENROUTER_API_KEY"))
-    sistema = f"""Eres un generador de SQL para PostgreSQL. Hoy es {date.today():%Y-%m-%d}. Esquema de la base:
+    sistema = f"""Eres un generador de SQL para PostgreSQL. Hoy es {date.today():%Y-%m-%d}. Esquema:
 {obtener_esquema()}
 
 Reglas:
-- Responde SOLO con una consulta SELECT, sin explicación ni comillas de código.
-- Une las tablas por sus llaves: proyecto.rut_cliente apunta al RUT del cliente, presupuesto.id_proyecto apunta a proyecto, factura_venta.id_proyecto apunta a proyecto, factura_compra.id_presupuesto apunta a presupuesto.
+- Responde SOLO con una consulta de lectura (SELECT o WITH ... SELECT), sin explicación ni ```.
+- Une las tablas por sus llaves: proyecto.rut_cliente -> cliente, presupuesto.id_proyecto -> proyecto,
+factura_venta.id_proyecto -> proyecto, factura_compra.id_presupuesto -> presupuesto.
 - Para buscar por nombre usa ILIKE '%texto%'.
-- Las fechas: factura_compra usa fecha_compra y factura_venta usa fecha_emision.
-- Si el usuario nombra un mes sin año, no filtres por año: usa EXTRACT(MONTH FROM la_columna_fecha) y deja la columna de fecha en el resultado.
-- Para el estado de pago usa ILIKE '%pend%' para pendientes e ILIKE '%pag%' para pagadas.
-- Para información de un cliente, une cliente, proyecto y factura_venta con LEFT JOIN.
+- Fechas: factura_compra.fecha_compra, factura_venta.fecha_emision, proyecto.fecha_inicio.
+Para rendicion_gastos revisa el esquema y usa la columna de fecha que corresponda (fecha_*).
+- Si el usuario nombra un mes sin año, filtra por EXTRACT(MONTH FROM la_columna_fecha) y deja la fecha completa en el SELECT.
+- Para 'pendiente' usa ILIKE '%pend%', para 'pagado' usa ILIKE '%pag%'.
+- Para información de un cliente, usa LEFT JOIN entre cliente, proyecto y factura_venta.
+- AGRUPACIONES: usa SIEMPRE GROUP BY por posición (GROUP BY 1, 2, 3), nunca por nombre.
+Todas las columnas del SELECT que no estén dentro de SUM/COUNT/AVG/MIN/MAX deben ir en el GROUP BY.
+- Para resumen de un año o período: UNA sola consulta con UNION ALL entre las tablas,
+con las MISMAS columnas en cada parte (origen, mes, cantidad, total) y cada parte con su GROUP BY 1, 2.
+NO USES CTEs (WITH) para esto, el UNION ALL directo funciona mejor.
 - Nunca uses las tablas usuario ni sesion.
-- Si la pregunta es sobre el pronóstico, las proyecciones, la carga de trabajo o el gráfico, o no necesita datos de la base, responde exactamente: NO_SQL"""
+- Si la pregunta es sobre el pronóstico, proyecciones, carga de trabajo, gráfico, o no necesita datos
+de la base, responde exactamente: NO_SQL"""
+
+    mensajes = [{"role": "system", "content": sistema}] + historial + [{"role": "user", "content": prompt}]
+    if sql_fallido:
+        mensajes.append({"role": "assistant", "content": sql_fallido})
+        mensajes.append({"role": "user", "content": (
+            f"Esa consulta falló con este error de PostgreSQL: {str(error)[:400]}\n"
+            "Corrígela y responde solo con el SELECT corregido."
+        )})
     resp = client.chat.completions.create(
         model=MODELO,
-        messages=[{"role": "system", "content": sistema}] + historial + [{"role": "user", "content": prompt}],
-        max_tokens=1500,
+        messages=mensajes,
+        max_tokens=5000,
         temperature=0,
     )
     return (resp.choices[0].message.content or "").strip()
@@ -236,25 +258,52 @@ def responder_con_sql(prompt, contexto, historial):
     inicio = time.perf_counter()
     datos = ""
     st.session_state.ultimas_filas = None
+    st.session_state.ultima_sql = None
+    st.session_state.ultimo_error = None
+
     try:
         texto = generar_sql(prompt, historial[-4:])
-        if "NO_SQL" not in texto:
-            m = re.search(r"(?is)select\b.*", texto)
-            sql = (m.group(0) if m else texto).replace("```", "").strip()
-            try:
-                df = ejecutar_sql(sql)
+        if "NO_SQL" in texto[:200].upper():
+            datos = ""
+        else:
+            sql = extraer_sql(texto)
+            st.session_state.ultima_sql = sql
+            df = None
+            ultimo_error = None
+            for intento in range(3):
+                try:
+                    df = ejecutar_sql(sql)
+                    break
+                except Exception as e:
+                    ultimo_error = e
+                    if intento < 2:
+                        try:
+                            texto = generar_sql(prompt, historial[-4:], sql, e)
+                            sql = extraer_sql(texto)
+                            st.session_state.ultima_sql = sql
+                        except Exception:
+                            break
+
+            if df is not None:
                 hay_mas = len(df) > MAX_FILAS
                 df = df.head(MAX_FILAS)
                 st.session_state.ultimas_filas = len(df)
                 datos = f"RESULTADO DE LA CONSULTA ({len(df)} filas):\n{df.to_csv(index=False)}"
                 if hay_mas:
-                    datos += f"\n(Hay más filas que las mostradas: solo se incluyen las primeras {MAX_FILAS}.)"
-            except Exception as e:
-                datos = f"No se pudo ejecutar la consulta a la base: {e}"
+                    datos += f"\n(Hay más filas que las mostradas.)"
+            else:
+                st.session_state.ultimo_error = str(ultimo_error)
+                datos = (
+                    f"ERROR DE POSTGRESQL: {ultimo_error}\n"
+                    f"SQL INTENTADO:\n{sql}\n\n"
+                    "Explica al usuario el error EXACTO y sugiere reformular la pregunta."
+                )
     except Exception as e:
-        datos = f"No se pudo generar la consulta a la base: {e}"
+        st.session_state.ultimo_error = str(e)
+        datos = f"Error generando SQL: {e}"
 
-    contexto_final = contexto + ("\n\n" + datos if datos else "")
+    # ⬇️ datos PRIMERO (evita truncamiento del final del system prompt)
+    contexto_final = (datos + "\n\n" + contexto) if datos else contexto
     respuesta = responder_con_openrouter(prompt, contexto_final, historial)
     st.session_state.ultimo_tiempo = round(time.perf_counter() - inicio, 2)
     return respuesta
@@ -268,8 +317,8 @@ def responder_con_openrouter(prompt, contexto, historial):
     client = OpenAI(base_url="https://openrouter.ai/api/v1", api_key=api_key)
 
     mensajes = [{"role": "system", "content": f"{SYSTEM_BASE}\n\nDATOS:\n{contexto}"}]
-    mensajes += historial
-    mensajes.append({"role": "user", "content": prompt})
+    mensajes += historial                                  # ← sin el prompt actual
+    mensajes.append({"role": "user", "content": prompt})   # ← prompt UNA sola vez
 
     try:
         inicio = time.perf_counter()
@@ -299,21 +348,32 @@ def responder_con_ia(prompt):
     hay_pronostico = (futuro is not None and not futuro.empty and st.session_state.df_hist is not None)
 
     if not hay_pronostico:
-        contexto = (
-            "Aun no se ha generado el pronostico. Si preguntan por proyecciones o ventas "
-            "futuras, pídeles que presionen el botón de Generar Predicción con IA"
-        )
+        contexto = ("Aun no se ha generado el pronostico. Si preguntan por proyecciones o ventas "
+                    "futuras, pídeles que presionen el botón de Generar Predicción con IA")
     else:
         contexto = construir_contexto(futuro, st.session_state.df_hist)
 
     if st.session_state.proy_forecast is not None:
-        contexto += "\n\n" + construir_contexto_proyectos(st.session_state.proy_hist, st.session_state.proy_forecast)
+        contexto += "\n\n" + construir_contexto_proyectos(
+            st.session_state.proy_hist, st.session_state.proy_forecast
+        )
     else:
-        contexto += "\n\nAún no se ha estimado la carga de trabajo (hay que presionar el botón 'Estimar carga de trabajo')."
+        contexto += "\n\nAún no se ha estimado la carga de trabajo (hay que presionar 'Estimar carga de trabajo')."
 
+    # ⬇️ NUEVO: rescatar el error del turno anterior si el usuario pregunta por él
+    err = st.session_state.get("ultimo_error")
+    sql_err = st.session_state.get("ultima_sql")
+    if err and sql_err:
+        contexto += (
+            f"\n\nÚLTIMO ERROR DE POSTGRESQL (turno anterior, aún vigente si no se ha resuelto):\n"
+            f"{err}\n"
+            f"SQL que falló:\n{sql_err}"
+        )
+
+    historial_previo = st.session_state.messages[:-1]
     historial = [
         {"role": m["role"], "content": m["content"]}
-        for m in st.session_state.messages[-10:]
+        for m in historial_previo[-10:]
         if m["role"] in ("user", "assistant")
     ]
     return responder_con_sql(prompt, contexto, historial)
@@ -494,6 +554,14 @@ st.subheader("Asistente IA - Consultas sobre el Pronostico")
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         st.markdown(texto_seguro(message["content"]))
+            with st.expander("🛠 Ver SQL ejecutada y error"):
+            sql_mostrar = st.session_state.get("ultima_sql") or "(no se generó SQL en este turno)"
+            st.code(sql_mostrar, language="sql")
+            err_mostrar = st.session_state.get("ultimo_error")
+            if err_mostrar:
+                st.error(err_mostrar)
+            else:
+                st.success("Sin error en este turno.")
 
 if prompt := st.chat_input("Ej: ¿Cómo se ve el flujo de ventas en los próximos 5 días?"):
     st.session_state.messages.append({"role": "user", "content": prompt})
