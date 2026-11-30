@@ -1,5 +1,6 @@
 import os
 import json
+import re
 import pandas as pd
 import matplotlib
 matplotlib.use('Agg')
@@ -15,12 +16,13 @@ import time
 load_dotenv()
 
 HORIZONTE_DIAS = 30
+MODELO = "nvidia/nemotron-3-ultra-550b-a55b:free"
+MAX_FILAS = 200
 
 SYSTEM_BASE = """Eres el asistente de negocio de SEI Digitals, plataforma de FL Servicios Eléctricos Integrales SpA.
 Respondes en español chileno, claro y breve. Los montos son en pesos chilenos (CLP).
 Para preguntas del pronóstico usa la sección DATOS: los totales ya vienen calculados, NO sumes tú.
-# AQUÍ VA (NUEVO): la siguiente línea
-En DATOS está el contenido de las tablas tal cual. Cuando pidan facturas u otros registros, muéstralos con el nombre de la tabla, número de documento, fecha y monto, sin inventar nada.
+En DATOS puede venir un RESULTADO DE LA CONSULTA con las filas reales de la base que pidió el usuario: muéstralas todas, ordenadas, con el nombre de la tabla, número de documento, fecha y monto cuando corresponda, sin inventar nada. Si el resultado trae 0 filas, di que no hay registros que coincidan. Si el resultado indica que hay más filas de las mostradas, avísalo.
 Si lo que piden no está en los datos, dilo tal cual.
 Cuando pidan información de un cliente, incluye siempre: sus datos, todos sus proyectos y todas las facturas de venta asociadas a esos proyectos (número de documento, fecha, neto, IVA, total y estado).
 Si la pregunta no tiene que ver con el negocio, responde en una frase y vuelve al tema.
@@ -128,17 +130,58 @@ def entrenar_prophet_proyectos(df):
 TABLAS_IA = ["cliente", "proveedor", "proyecto", "presupuesto", "factura_venta", "factura_compra","rendicion_gastos"]
 
 
-@st.cache_data(ttl=60)
-def leer_tablas(limite=100):
-    bloques = []
+@st.cache_data(ttl=600)
+def obtener_esquema():
+    q = text("""SELECT table_name, column_name, data_type FROM information_schema.columns
+                WHERE table_schema = 'public' AND table_name = ANY(:t)
+                ORDER BY table_name, ordinal_position""")
     with get_engine().connect() as conn:
-        for tabla in TABLAS_IA:
-            try:
-                df = pd.read_sql_query(text(f"SELECT * FROM {tabla} LIMIT :n"), con=conn, params={"n": limite})
-                bloques.append(f"TABLA {tabla} ({len(df)} filas):\n" + df.to_csv(index=False))
-            except Exception as e:
-                bloques.append(f"TABLA {tabla}: no se pudo leer ({e})")
-    return "\n".join(bloques)
+        df = pd.read_sql_query(q, conn, params={"t": TABLAS_IA})
+    lineas = []
+    for tabla, g in df.groupby("table_name"):
+        cols = ", ".join(f"{a} {b}" for a, b in zip(g["column_name"], g["data_type"]))
+        lineas.append(f"{tabla}({cols})")
+    return "\n".join(lineas)
+
+
+def validar_sql(sql):
+    s = sql.strip().rstrip(";").strip()
+    if ";" in s or not re.match(r"(?is)^select\b", s):
+        raise ValueError("Solo se permite una consulta SELECT.")
+    if re.search(r"(?i)\b(insert|update|delete|drop|alter|create|truncate|grant|usuario|sesion)\b", s):
+        raise ValueError("La consulta usa palabras no permitidas.")
+    return s
+
+
+def ejecutar_sql(sql):
+    s = validar_sql(sql)
+    with get_engine().connect() as conn:
+        conn.execute(text("SET TRANSACTION READ ONLY"))
+        return pd.read_sql_query(text(f"SELECT * FROM ({s}) q LIMIT {MAX_FILAS + 1}"), conn)
+
+
+def generar_sql(prompt, historial):
+    client = OpenAI(base_url="https://openrouter.ai/api/v1", api_key=os.getenv("OPENROUTER_API_KEY"))
+    sistema = f"""Eres un generador de SQL para PostgreSQL. Hoy es {date.today():%Y-%m-%d}. Esquema de la base:
+{obtener_esquema()}
+
+Reglas:
+- Responde SOLO con una consulta SELECT, sin explicación ni comillas de código.
+- Une las tablas por sus llaves: proyecto.rut_cliente apunta al RUT del cliente, presupuesto.id_proyecto apunta a proyecto, factura_venta.id_proyecto apunta a proyecto, factura_compra.id_presupuesto apunta a presupuesto.
+- Para buscar por nombre usa ILIKE '%texto%'.
+- Las fechas: factura_compra usa fecha_compra y factura_venta usa fecha_emision.
+- Si el usuario nombra un mes sin año, no filtres por año: usa EXTRACT(MONTH FROM la_columna_fecha) y deja la columna de fecha en el resultado.
+- Para el estado de pago usa ILIKE '%pend%' para pendientes e ILIKE '%pag%' para pagadas.
+- Para información de un cliente, une cliente, proyecto y factura_venta con LEFT JOIN.
+- Nunca uses las tablas usuario ni sesion.
+- Si la pregunta es sobre el pronóstico, las proyecciones, la carga de trabajo o el gráfico, o no necesita datos de la base, responde exactamente: NO_SQL"""
+    resp = client.chat.completions.create(
+        model=MODELO,
+        messages=[{"role": "system", "content": sistema}] + historial + [{"role": "user", "content": prompt}],
+        max_tokens=1500,
+        temperature=0,
+    )
+    return (resp.choices[0].message.content or "").strip()
 
 
 def construir_contexto(futuro, historial):
@@ -189,6 +232,34 @@ Proyectos reales por mes:
 Estimado de los próximos 3 meses (tendencia plana, igual al promedio histórico):
 {estimados}"""
 
+def responder_con_sql(prompt, contexto, historial):
+    inicio = time.perf_counter()
+    datos = ""
+    st.session_state.ultimas_filas = None
+    try:
+        texto = generar_sql(prompt, historial[-4:])
+        if "NO_SQL" not in texto:
+            m = re.search(r"(?is)select\b.*", texto)
+            sql = (m.group(0) if m else texto).replace("```", "").strip()
+            try:
+                df = ejecutar_sql(sql)
+                hay_mas = len(df) > MAX_FILAS
+                df = df.head(MAX_FILAS)
+                st.session_state.ultimas_filas = len(df)
+                datos = f"RESULTADO DE LA CONSULTA ({len(df)} filas):\n{df.to_csv(index=False)}"
+                if hay_mas:
+                    datos += f"\n(Hay más filas que las mostradas: solo se incluyen las primeras {MAX_FILAS}.)"
+            except Exception as e:
+                datos = f"No se pudo ejecutar la consulta a la base: {e}"
+    except Exception as e:
+        datos = f"No se pudo generar la consulta a la base: {e}"
+
+    contexto_final = contexto + ("\n\n" + datos if datos else "")
+    respuesta = responder_con_openrouter(prompt, contexto_final, historial)
+    st.session_state.ultimo_tiempo = round(time.perf_counter() - inicio, 2)
+    return respuesta
+
+
 def responder_con_openrouter(prompt, contexto, historial):
     api_key = os.getenv("OPENROUTER_API_KEY")
     if not api_key:
@@ -203,7 +274,7 @@ def responder_con_openrouter(prompt, contexto, historial):
     try:
         inicio = time.perf_counter()
         resp = client.chat.completions.create(
-            model="nvidia/nemotron-3-ultra-550b-a55b:free",
+            model=MODELO,
             messages=mensajes,
             max_tokens=5000,
             temperature=0,
@@ -240,14 +311,12 @@ def responder_con_ia(prompt):
     else:
         contexto += "\n\nAún no se ha estimado la carga de trabajo (hay que presionar el botón 'Estimar carga de trabajo')."
 
-    contexto += "\n\nCONTENIDO DE LA BASE DE DATOS (tal cual):\n" + leer_tablas()
-
     historial = [
         {"role": m["role"], "content": m["content"]}
         for m in st.session_state.messages[-10:]
         if m["role"] in ("user", "assistant")
     ]
-    return responder_con_openrouter(prompt, contexto, historial)
+    return responder_con_sql(prompt, contexto, historial)
 
 
 def texto_seguro(texto):
@@ -307,6 +376,26 @@ def graficar_proyectos(hist, forecast):
     ax.legend(loc="upper left")
     return fig
 
+@st.cache_data(ttl=300)
+def cargar_carga_proyectos():
+    query = text("""
+        SELECT DATE_TRUNC('month', fecha_inicio) AS mes, COUNT(*) AS proyectos
+        FROM proyecto
+        GROUP BY 1
+        ORDER BY 1;
+    """)
+    with get_engine().connect() as conn:
+        df = pd.read_sql_query(query, con=conn)
+    df["mes"] = pd.to_datetime(df["mes"], utc=True).dt.tz_localize(None)
+    return df
+
+
+def nivel_carga(promedio):
+    if promedio <= 3:
+        return "Carga baja"
+    if promedio <= 6:
+        return "Carga moderada"
+    return "Carga alta"
 
 # --- INTERFAZ ---
 st.title("Módulo de IA Predictiva")
@@ -354,6 +443,7 @@ if st.session_state.forecast_completo is not None:
     if (pd.Timestamp.today() - ultima).days > 60:
         st.warning("Los datos reales terminan hace más de 60 días: el pronóstico parte desde esa fecha, no desde hoy.")
 
+
 # --- NUEVO: carga de trabajo (proyectos por mes) ---
 st.divider()
 st.subheader("Carga de trabajo estimada")
@@ -385,12 +475,18 @@ if st.session_state.proy_forecast is not None:
     c2.metric("Últimos 3 meses", f"{ult3:.1f} / mes", delta=f"{ult3 - prom:+.1f} vs promedio")
     c3.metric("Estimado próximos 3 meses", f"{est:.1f} / mes")
 
-    if ult3 > prom * 1.15:
-        st.success("Los últimos meses tuvieron más proyectos que el promedio: hay harta pega.")
-    elif ult3 < prom * 0.85:
-        st.warning("Los últimos meses tuvieron menos proyectos que el promedio: la carga está baja.")
-    else:
-        st.info("La carga de trabajo se mantiene en torno al promedio.")
+    # niveles de carga según la historia mensual (divide los meses en tres grupos)
+    limite_bajo = h["y"].quantile(1 / 3)
+    limite_alto = h["y"].quantile(2 / 3)
+
+    def nivel_carga(valor):
+        if valor <= limite_bajo:
+            return "Baja"
+        if valor <= limite_alto:
+            return "Moderada"
+        return "Alta"
+
+    st.info(f"Carga de trabajo estimada: **{nivel_carga(est)}**")
 
 st.divider()
 st.subheader("Asistente IA - Consultas sobre el Pronostico")
@@ -410,6 +506,8 @@ if prompt := st.chat_input("Ej: ¿Cómo se ve el flujo de ventas en los próximo
         st.markdown(texto_seguro(respuesta))
         t = st.session_state.get("ultimo_tiempo")
         if t is not None:
-            st.caption(f"Tiempo de respuesta: {t} seg")
+            filas = st.session_state.get("ultimas_filas")
+            extra = f" · Filas consultadas: {filas}" if filas is not None else ""
+            st.caption(f"Tiempo de respuesta: {t} seg{extra}")
 
     st.session_state.messages.append({"role": "assistant", "content": respuesta})
