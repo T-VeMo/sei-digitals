@@ -200,7 +200,7 @@ de la base, responde exactamente: NO_SQL"""
     resp = client.chat.completions.create(
         model=MODELO,
         messages=mensajes,
-        max_tokens=5000,
+        max_tokens=600,
         temperature=0,
     )
     return (resp.choices[0].message.content or "").strip()
@@ -325,7 +325,7 @@ def responder_con_openrouter(prompt, contexto, historial):
         resp = client.chat.completions.create(
             model=MODELO,
             messages=mensajes,
-            max_tokens=5000,
+            max_tokens=2500,
             temperature=0,
         )
         seg = time.perf_counter() - inicio
