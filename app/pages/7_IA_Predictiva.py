@@ -16,7 +16,11 @@ import time
 load_dotenv()
 
 HORIZONTE_DIAS = 30
-MODELO = "nvidia/nemotron-3.5-lightning:free"
+MODELOS = [
+    "google/gemma-4-26b-a4b-it:free",
+    "nvidia/nemotron-3.5-lightning:free",
+    "google/gemma-4-31b-it:free",
+]
 MAX_FILAS = 200
 
 SYSTEM_BASE = """Eres el asistente de negocio de SEI Digitals, plataforma de FL Servicios Eléctricos Integrales SpA.
@@ -41,7 +45,24 @@ def get_engine():
 @st.cache_resource
 def get_client():
     return OpenAI(base_url="https://openrouter.ai/api/v1",
-                  api_key=os.getenv("OPENROUTER_API_KEY"), timeout=45)
+                  api_key=os.getenv("OPENROUTER_API_KEY"), timeout=30, max_retries=0)
+
+
+def llamar_modelo(mensajes, max_tokens):
+    """Prueba los modelos en orden; si uno falla (429, 5xx, timeout) pasa al siguiente."""
+    ultimo = None
+    for m in MODELOS:
+        try:
+            return get_client().chat.completions.create(
+                model=m,
+                messages=mensajes,
+                max_tokens=max_tokens,
+                temperature=0,
+                extra_body={"reasoning": {"enabled": False}},
+            )
+        except Exception as e:
+            ultimo = e
+    raise ultimo
 
 def cargar_historial():
     query = text("""
@@ -171,7 +192,6 @@ def extraer_sql(texto):
 
 
 def generar_sql(prompt, historial, sql_fallido=None, error=None):
-    client = get_client()
     sistema = f"""Eres un generador de SQL para PostgreSQL. Hoy es {date.today():%Y-%m-%d}. Esquema:
 {obtener_esquema()}
 
@@ -201,13 +221,7 @@ de la base, responde exactamente: NO_SQL"""
             f"Esa consulta falló con este error de PostgreSQL: {str(error)[:400]}\n"
             "Corrígela y responde solo con el SELECT corregido."
         )})
-    resp = client.chat.completions.create(
-        model=MODELO,
-        messages=mensajes,
-        max_tokens=600,
-        temperature=0,
-        extra_body={"reasoning": {"enabled": False}},
-    )
+    resp = llamar_modelo(mensajes, 600)
     return (resp.choices[0].message.content or "").strip()
 
 
@@ -256,7 +270,10 @@ def construir_contexto_proyectos(hist, forecast):
 Proyectos reales por mes:
 {reales}
 
-Estimado de los próximos 3 meses (tendencia plana, igual al promedio histórico): {estimados}"""
+Estimado de los próximos 3 meses (tendencia plana, igual al promedio histórico):
+{estimados}"""
+
+
 PALABRAS_PRONOSTICO = ("pronóstico", "pronostico", "proyección", "proyeccion",
                        "predicción", "prediccion", "próximos", "proximos",
                        "carga de trabajo", "gráfico", "grafico")
@@ -266,6 +283,7 @@ PALABRAS_BD = ("factura", "cliente", "proveedor", "proyecto", "presupuesto",
 def necesita_sql(prompt):
     p = prompt.lower()
     return not (any(k in p for k in PALABRAS_PRONOSTICO) and not any(k in p for k in PALABRAS_BD))
+
 
 def responder_con_sql(prompt, contexto, historial):
     inicio = time.perf_counter()
@@ -327,7 +345,6 @@ def responder_con_openrouter(prompt, contexto, historial):
     if not api_key:
         return "Falta OPENROUTER_API_KEY en el .env."
 
-    client = get_client()
 
     mensajes = [{"role": "system", "content": f"{SYSTEM_BASE}\n\nDATOS:\n{contexto}"}]
     mensajes += historial                                  # ← sin el prompt actual
@@ -335,19 +352,14 @@ def responder_con_openrouter(prompt, contexto, historial):
 
     try:
         inicio = time.perf_counter()
-        resp = client.chat.completions.create(
-            model=MODELO,
-            messages=mensajes,
-            max_tokens=2500,
-            temperature=0,
-        )
+        resp = llamar_modelo(mensajes, 2500)
         seg = time.perf_counter() - inicio
         st.session_state.ultimo_tiempo = round(seg, 2)
         eleccion = resp.choices[0]
         if not eleccion.message.content:
             return (
-                "El modelo no delvolvió texto "
-                f"(Motivo: {eleccion.finish_reason}). "
+                "El modelo no devolvió texto "
+                f"(motivo: {eleccion.finish_reason}). "
                 "Intenta con una pregunta más corta o vuelve a intentarlo."
             )
         return eleccion.message.content
@@ -567,14 +579,13 @@ st.subheader("Asistente IA - Consultas sobre el Pronostico")
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         st.markdown(texto_seguro(message["content"]))
-        with st.expander("🛠 Ver SQL ejecutada y error"):
-            sql_mostrar = st.session_state.get("ultima_sql") or "(no se generó SQL en este turno)"
-            st.code(sql_mostrar, language="sql")
-            err_mostrar = st.session_state.get("ultimo_error")
-            if err_mostrar:
-                st.error(err_mostrar)
-            else:
-                st.success("Sin error en este turno.")
+        if message["role"] == "assistant":
+            with st.expander("🛠 Ver SQL ejecutada y error"):
+                st.code(message.get("sql") or "(no se generó SQL en este turno)", language="sql")
+                if message.get("error"):
+                    st.error(message["error"])
+                else:
+                    st.success("Sin error en este turno.")
 
 if prompt := st.chat_input("Ej: ¿Cómo se ve el flujo de ventas en los próximos 5 días?"):
     st.session_state.messages.append({"role": "user", "content": prompt})
@@ -591,4 +602,9 @@ if prompt := st.chat_input("Ej: ¿Cómo se ve el flujo de ventas en los próximo
             extra = f" · Filas consultadas: {filas}" if filas is not None else ""
             st.caption(f"Tiempo de respuesta: {t} seg{extra}")
 
-    st.session_state.messages.append({"role": "assistant", "content": respuesta})
+    st.session_state.messages.append({
+        "role": "assistant",
+        "content": respuesta,
+        "sql": st.session_state.get("ultima_sql"),
+        "error": st.session_state.get("ultimo_error"),
+    })
