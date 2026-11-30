@@ -40,7 +40,7 @@ def calcular_presupuesto(total_mo, total_materiales,
         "total": total,
     }
 
-
+@st.cache_data(ttl=60, show_spinner=False)
 def cargar_datos():
     with SessionLocal() as db:
         proyectos = db.scalars(
@@ -150,6 +150,223 @@ def etiqueta_presupuesto(id_presupuesto):
         f"Presupuesto #{id_presupuesto} — "
         f"{formato_clp(presupuesto.total)}"
     )
+
+def buscar_factura_venta(factura):
+    proyecto = proyectos_por_id.get(
+        factura.id_proyecto
+    )
+
+    cliente = (
+        clientes_por_rut.get(proyecto.rut_cliente)
+        if proyecto
+        else None
+    )
+
+    nombre_cliente = (
+        cliente.razon_social if cliente else ""
+    )
+
+    return (
+        f"{factura.nro_documento} "
+        f"{nombre_cliente}"
+    )
+    
+def buscar_factura_compra(factura):
+    proveedor = proveedores_por_rut.get(
+        factura.rut_proveedor
+    )
+
+    nombre_proveedor = (
+        proveedor.razon_social
+        if proveedor
+        else factura.proveedor or ""
+    )
+
+    return (
+        f"{factura.nro_documento} "
+        f"{nombre_proveedor}"
+    )
+    
+def buscar_proyecto(proyecto):
+    cliente = clientes_por_rut.get(
+        proyecto.rut_cliente
+    )
+
+    nombre_cliente = (
+        cliente.razon_social if cliente else ""
+    )
+
+    return (
+        f"{proyecto.id_proyecto} "
+        f"{proyecto.nombre} "
+        f"{proyecto.rut_cliente} "
+        f"{nombre_cliente}"
+    )
+
+
+def buscar_presupuesto(presupuesto):
+    proyecto = proyectos_por_id.get(
+        presupuesto.id_proyecto
+    )
+
+    cliente = (
+        clientes_por_rut.get(proyecto.rut_cliente)
+        if proyecto
+        else None
+    )
+
+    nombre_proyecto = proyecto.nombre if proyecto else ""
+
+    nombre_cliente = (
+        cliente.razon_social if cliente else ""
+    )
+
+    return (
+        f"{presupuesto.id_presupuesto} "
+        f"{nombre_proyecto} "
+        f"{nombre_cliente}"
+    )
+ 
+def paginar_registros(
+    registros,
+    clave,
+    por_pagina=10,
+    funcion_busqueda=None,
+    placeholder="Buscar registros..."
+):
+    clave_pagina = f"pagina_actual_{clave}"
+    clave_busqueda = f"busqueda_{clave}"
+
+    if clave_pagina not in st.session_state:
+        st.session_state[clave_pagina] = 1
+
+    def reiniciar_pagina():
+        st.session_state[clave_pagina] = 1
+
+    # BUSCADOR
+    busqueda = st.text_input(
+        "Buscar",
+        placeholder=placeholder,
+        key=clave_busqueda,
+        on_change=reiniciar_pagina,
+    ).strip().casefold()
+
+    # FILTRAR REGISTROS
+    if busqueda and funcion_busqueda is not None:
+        registros = [
+            registro
+            for registro in registros
+            if busqueda in funcion_busqueda(registro).casefold()
+        ]
+
+    total_registros = len(registros)
+
+    if total_registros == 0:
+        st.info("No se encontraron registros.")
+        return []
+
+    total_paginas = max(
+        1,
+        (total_registros + por_pagina - 1) // por_pagina
+    )
+
+    st.session_state[clave_pagina] = max(
+        1,
+        min(
+            st.session_state[clave_pagina],
+            total_paginas
+        )
+    )
+
+    def ir_a_pagina(numero):
+        st.session_state[clave_pagina] = max(
+            1,
+            min(numero, total_paginas)
+        )
+
+    pagina = st.session_state[clave_pagina]
+
+    col1, col2, col3, col4, col5, col6 = st.columns(
+        [1, 1, 2, 1, 1, 1]
+    )
+
+    # PRIMERA PÁGINA
+    with col1:
+        st.button(
+            "⏮",
+            key=f"primera_{clave}",
+            help="Ir a la primera página",
+            disabled=pagina == 1,
+            on_click=ir_a_pagina,
+            args=(1,),
+            use_container_width=True,
+        )
+
+    # PÁGINA ANTERIOR
+    with col2:
+        st.button(
+            "◀",
+            key=f"anterior_{clave}",
+            help="Página anterior",
+            disabled=pagina == 1,
+            on_click=ir_a_pagina,
+            args=(pagina - 1,),
+            use_container_width=True,
+        )
+
+    # INGRESO MANUAL DE PÁGINA
+    with col3:
+        pagina = st.number_input(
+            "Número de página",
+            min_value=1,
+            max_value=total_paginas,
+            step=1,
+            key=clave_pagina,
+            label_visibility="collapsed",
+        )
+
+    # TOTAL DE PÁGINAS
+    with col4:
+        st.markdown(
+            f"<div style='text-align:center; padding:8px;'>"
+            f"de {total_paginas}"
+            f"</div>",
+            unsafe_allow_html=True,
+        )
+
+    # PÁGINA SIGUIENTE
+    with col5:
+        st.button(
+            "▶",
+            key=f"siguiente_{clave}",
+            help="Página siguiente",
+            disabled=pagina == total_paginas,
+            on_click=ir_a_pagina,
+            args=(pagina + 1,),
+            use_container_width=True,
+        )
+
+    # ÚLTIMA PÁGINA
+    with col6:
+        st.button(
+            "⏭",
+            key=f"ultima_{clave}",
+            help="Ir a la última página",
+            disabled=pagina == total_paginas,
+            on_click=ir_a_pagina,
+            args=(total_paginas,),
+            use_container_width=True,
+        )
+
+    inicio = (pagina - 1) * por_pagina
+    fin = min(inicio + por_pagina, total_registros)
+
+    st.caption(
+        f"Mostrando registros {inicio + 1} "
+        f"al {fin} de {total_registros}"
+    )
+
+    return registros[inicio:fin]
 # ==========================================================
 # PESTAÑA 1: PROYECTOS
 # ==========================================================
@@ -254,6 +471,7 @@ with tab_proyectos:
 
                             db.add(nuevo_proyecto)
                             db.commit()
+                            cargar_datos.clear()
 
                         st.success(
                             "Proyecto registrado correctamente."
@@ -273,7 +491,15 @@ with tab_proyectos:
     if not proyectos:
         st.info("Todavía no hay proyectos registrados.")
     else:
-        for proyecto in proyectos:
+        proyectos_pagina = paginar_registros(
+            proyectos,
+            clave="proyectos",
+            por_pagina=10,
+            funcion_busqueda=buscar_proyecto,
+            placeholder="Buscar por ID, nombre, cliente o RUT..."
+        )
+
+        for proyecto in proyectos_pagina:
             cliente = clientes_por_rut.get(proyecto.rut_cliente)
 
             presupuestos_proyecto = [
@@ -478,6 +704,7 @@ with tab_proyectos:
                                         registro.fecha_termino = termino_edit
                                         registro.costo_total = costo_edit
                                         db.commit()
+                                        cargar_datos.clear()
 
                                         st.success(
                                             "Proyecto actualizado."
@@ -595,6 +822,7 @@ with tab_proyectos:
                                     # Finalmente, eliminar el proyecto.
                                     db.delete(registro)
                                     db.commit()
+                                    cargar_datos.clear()
 
                                     st.success(
                                         "Proyecto y registros seleccionados "
@@ -612,7 +840,7 @@ with tab_proyectos:
                         )
                         st.exception(error)
                         
-        st.divider()
+                st.divider()
         st.subheader("Facturas de compra sin proyecto asociado")
 
         compras_independientes = [
@@ -621,30 +849,64 @@ with tab_proyectos:
         ]
 
         if compras_independientes:
-            for factura in compras_independientes:
-                proveedor = proveedores_por_rut.get(
-                    factura.rut_proveedor
+            with st.expander(
+                f"Facturas sin proyecto "
+                f"({len(compras_independientes)})",
+                expanded=False,
+            ):
+                compras_independientes_pagina = paginar_registros(
+                    compras_independientes,
+                    clave="compras_independientes",
+                    por_pagina=10,
+                    funcion_busqueda=buscar_factura_compra,
+                    placeholder="Buscar por número o proveedor..."
                 )
 
-                nombre_proveedor = (
-                    proveedor.razon_social
-                    if proveedor
-                    else factura.proveedor or factura.rut_proveedor
-                )
+                for factura in compras_independientes_pagina:
+                    proveedor = proveedores_por_rut.get(
+                        factura.rut_proveedor
+                    )
 
-                st.markdown(
-                    f"**Factura #{factura.nro_documento}** — "
-                    f"{nombre_proveedor}"
-                )
+                    nombre_proveedor = (
+                        proveedor.razon_social
+                        if proveedor
+                        else factura.proveedor or factura.rut_proveedor
+                    )
 
-                st.write(f"**RUT:** {factura.rut_proveedor}")
-                st.write(f"**Fecha:** {factura.fecha_compra}")
-                st.write(f"**Total neto:** {formato_clp(factura.total_neto)}")
-                st.write(f"**IVA:** {formato_clp(factura.iva)}")
-                st.write(f"**Total:** {formato_clp(factura.total)}")
-                st.write(f"**Estado de pago:** {factura.estado_pago}")
+                    st.markdown(
+                        f"**Factura #{factura.nro_documento}** — "
+                        f"{nombre_proveedor}"
+                    )
 
-                st.divider()
+                    st.write(
+                        f"**RUT:** {factura.rut_proveedor}"
+                    )
+                    st.write(
+                        f"**Fecha:** {factura.fecha_compra}"
+                    )
+                    st.write(
+                        f"**Total neto:** {formato_clp(factura.total_neto)}"
+                    )
+                    st.write(
+                        f"**IVA:** {formato_clp(factura.iva)}"
+                    )
+                    st.write(
+                        f"**Total:** {formato_clp(factura.total)}"
+                    )
+                    st.write(
+                        f"**Estado de pago:** {factura.estado_pago}"
+                    )
+
+                    st.divider()
+        else:
+            st.caption(
+                "No hay facturas de compra sin proyecto asociado."
+            )
+
+        compras_independientes = [
+            factura for factura in facturas_compra
+            if factura.id_presupuesto is None
+        ]
 # ==========================================================
 # PESTAÑA 2: PRESUPUESTOS
 # ==========================================================
@@ -741,6 +1003,7 @@ with tab_presupuesto:
 
                             db.add(presupuesto)
                             db.commit()
+                            cargar_datos.clear()
 
                         st.success("Presupuesto guardado correctamente.")
                         st.rerun()
@@ -755,7 +1018,14 @@ with tab_presupuesto:
     if not presupuestos:
         st.info("Todavía no hay presupuestos registrados.")
     else:
-        for presupuesto in presupuestos:
+        presupuestos_pagina = paginar_registros(
+            presupuestos,
+            clave="presupuestos",
+            por_pagina=10,
+            funcion_busqueda=buscar_presupuesto,
+            placeholder="Buscar por ID, proyecto o cliente..."
+        )
+        for presupuesto in presupuestos_pagina:
             proyecto = proyectos_por_id.get(presupuesto.id_proyecto)
 
             with st.expander(
@@ -837,6 +1107,7 @@ with tab_presupuesto:
 
                                 db.delete(registro)
                                 db.commit()
+                                cargar_datos.clear()
 
                                 st.success("Presupuesto eliminado.")
                                 st.rerun()
@@ -963,6 +1234,7 @@ with tab_facturacion:
                                     )
                                     db.add(factura)
                                     db.commit()
+                                    cargar_datos.clear()
 
                                     st.success(
                                         "Factura de venta registrada."
@@ -983,7 +1255,15 @@ with tab_facturacion:
         if not facturas_venta:
             st.info("Todavía no hay facturas de venta.")
         else:
-            for factura in facturas_venta:
+            facturas_venta_pagina = paginar_registros(
+                facturas_venta,
+                clave="ventas",
+                por_pagina=10,
+                funcion_busqueda=buscar_factura_venta,
+                placeholder="Buscar por número de factura o cliente..."
+            )
+
+            for factura in facturas_venta_pagina:
                 proyecto = proyectos_por_id.get(
                     factura.id_proyecto
                 )
@@ -1135,6 +1415,7 @@ with tab_facturacion:
                                             registro.estado_pago = nuevo_estado
 
                                             db.commit()
+                                            cargar_datos.clear()
 
                                             st.success(
                                                 "Factura de venta modificada correctamente."
@@ -1175,6 +1456,7 @@ with tab_facturacion:
                                     # Solo se elimina su factura.
                                     db.delete(registro)
                                     db.commit()
+                                    cargar_datos.clear()
 
                                     st.success(
                                         "Factura de venta eliminada. "
@@ -1296,6 +1578,7 @@ with tab_facturacion:
 
                                     db.add(factura)
                                     db.commit()
+                                    cargar_datos.clear()
 
                                     st.success(
                                         "Factura de compra registrada."
@@ -1313,7 +1596,15 @@ with tab_facturacion:
         if not facturas_compra:
             st.info("Todavía no hay facturas de compra.")
         else:
-            for factura in facturas_compra:
+            facturas_compra_pagina = paginar_registros(
+                facturas_compra,
+                clave="compras",
+                por_pagina=10,
+                funcion_busqueda=buscar_factura_compra,
+                placeholder="Buscar por número de factura o proveedor..."
+            )
+
+            for factura in facturas_compra_pagina:
                 proveedor = proveedores_por_rut.get(
                     factura.rut_proveedor
                 )
@@ -1467,6 +1758,7 @@ with tab_facturacion:
                                                 registro.estado_pago = nuevo_estado
 
                                                 db.commit()
+                                                cargar_datos.clear()
 
                                                 st.success(
                                                     "Factura de compra modificada correctamente."
@@ -1501,6 +1793,7 @@ with tab_facturacion:
                                 if registro:
                                     db.delete(registro)
                                     db.commit()
+                                    cargar_datos.clear()
                     
                             st.success("Factura de compra eliminada.")
                             st.rerun()
