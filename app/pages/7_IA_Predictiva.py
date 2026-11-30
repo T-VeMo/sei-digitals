@@ -279,13 +279,13 @@ def responder_con_sql(prompt, contexto, historial):
             st.session_state.ultima_sql = sql
             df = None
             ultimo_error = None
-            for intento in range(3):
+            for intento in range(2):
                 try:
                     df = ejecutar_sql(sql)
                     break
                 except Exception as e:
                     ultimo_error = e
-                    if intento < 2:
+                    if intento < 1:
                         try:
                             texto = generar_sql(prompt, historial[-4:], sql, e)
                             sql = extraer_sql(texto)
