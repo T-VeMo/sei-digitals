@@ -16,7 +16,7 @@ import time
 load_dotenv()
 
 HORIZONTE_DIAS = 30
-MODELO = "nvidia/nemotron-3-ultra-550b-a55b:free"
+MODELO = "nvidia/nemotron-3.5-lightning:free"
 MAX_FILAS = 200
 
 SYSTEM_BASE = """Eres el asistente de negocio de SEI Digitals, plataforma de FL Servicios Eléctricos Integrales SpA.
