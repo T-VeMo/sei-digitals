@@ -202,6 +202,7 @@ de la base, responde exactamente: NO_SQL"""
         messages=mensajes,
         max_tokens=600,
         temperature=0,
+        extra_body={"reasoning": {"enabled": False}},
     )
     return (resp.choices[0].message.content or "").strip()
 
@@ -251,8 +252,16 @@ def construir_contexto_proyectos(hist, forecast):
 Proyectos reales por mes:
 {reales}
 
-Estimado de los próximos 3 meses (tendencia plana, igual al promedio histórico):
-{estimados}"""
+Estimado de los próximos 3 meses (tendencia plana, igual al promedio histórico): {estimados}"""
+PALABRAS_PRONOSTICO = ("pronóstico", "pronostico", "proyección", "proyeccion",
+                       "predicción", "prediccion", "próximos", "proximos",
+                       "carga de trabajo", "gráfico", "grafico")
+PALABRAS_BD = ("factura", "cliente", "proveedor", "proyecto", "presupuesto",
+               "rendición", "rendicion", "rut", "pendiente", "correo", "teléfono")
+
+def necesita_sql(prompt):
+    p = prompt.lower()
+    return not (any(k in p for k in PALABRAS_PRONOSTICO) and not any(k in p for k in PALABRAS_BD))
 
 def responder_con_sql(prompt, contexto, historial):
     inicio = time.perf_counter()
@@ -262,7 +271,7 @@ def responder_con_sql(prompt, contexto, historial):
     st.session_state.ultimo_error = None
 
     try:
-        texto = generar_sql(prompt, historial[-4:])
+        texto = generar_sql(prompt, historial[-4:]) if necesita_sql(prompt) else "NO_SQL"
         if "NO_SQL" in texto[:200].upper():
             datos = ""
         else:
