@@ -38,6 +38,10 @@ def get_engine():
         raise ValueError("No se encontró la variable DATABASE_URL en el entorno.")
     return create_engine(database_url, pool_pre_ping=True)
 
+@st.cache_resource
+def get_client():
+    return OpenAI(base_url="https://openrouter.ai/api/v1",
+                  api_key=os.getenv("OPENROUTER_API_KEY"), timeout=45)
 
 def cargar_historial():
     query = text("""
@@ -167,7 +171,7 @@ def extraer_sql(texto):
 
 
 def generar_sql(prompt, historial, sql_fallido=None, error=None):
-    client = OpenAI(base_url="https://openrouter.ai/api/v1", api_key=os.getenv("OPENROUTER_API_KEY"))
+    client = get_client()
     sistema = f"""Eres un generador de SQL para PostgreSQL. Hoy es {date.today():%Y-%m-%d}. Esquema:
 {obtener_esquema()}
 
@@ -323,7 +327,7 @@ def responder_con_openrouter(prompt, contexto, historial):
     if not api_key:
         return "Falta OPENROUTER_API_KEY en el .env."
 
-    client = OpenAI(base_url="https://openrouter.ai/api/v1", api_key=api_key)
+    client = get_client()
 
     mensajes = [{"role": "system", "content": f"{SYSTEM_BASE}\n\nDATOS:\n{contexto}"}]
     mensajes += historial                                  # ← sin el prompt actual
