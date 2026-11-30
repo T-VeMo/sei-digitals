@@ -554,7 +554,7 @@ st.subheader("Asistente IA - Consultas sobre el Pronostico")
 for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         st.markdown(texto_seguro(message["content"]))
-            with st.expander("🛠 Ver SQL ejecutada y error"):
+        with st.expander("🛠 Ver SQL ejecutada y error"):
             sql_mostrar = st.session_state.get("ultima_sql") or "(no se generó SQL en este turno)"
             st.code(sql_mostrar, language="sql")
             err_mostrar = st.session_state.get("ultimo_error")
