@@ -21,7 +21,7 @@ MODELOS = [
     "nvidia/nemotron-3.5-lightning:free",
     "google/gemma-4-31b-it:free",
 ]
-MAX_FILAS = 200
+MAX_FILAS = 500
 
 SYSTEM_BASE = """Eres el asistente de negocio de SEI Digitals, plataforma de FL Servicios Eléctricos Integrales SpA.
 Respondes en español chileno, claro y breve. Los montos son en pesos chilenos (CLP).
@@ -45,7 +45,7 @@ def get_engine():
 @st.cache_resource
 def get_client():
     return OpenAI(base_url="https://openrouter.ai/api/v1",
-                  api_key=os.getenv("OPENROUTER_API_KEY"), timeout=30, max_retries=0)
+                api_key=os.getenv("OPENROUTER_API_KEY"), timeout=30, max_retries=0)
 
 
 def llamar_modelo(mensajes, max_tokens):
@@ -275,10 +275,10 @@ Estimado de los próximos 3 meses (tendencia plana, igual al promedio histórico
 
 
 PALABRAS_PRONOSTICO = ("pronóstico", "pronostico", "proyección", "proyeccion",
-                       "predicción", "prediccion", "próximos", "proximos",
-                       "carga de trabajo", "gráfico", "grafico")
+                    "predicción", "prediccion", "próximos", "proximos",
+                    "carga de trabajo", "gráfico", "grafico")
 PALABRAS_BD = ("factura", "cliente", "proveedor", "proyecto", "presupuesto",
-               "rendición", "rendicion", "rut", "pendiente", "correo", "teléfono")
+            "rendición", "rendicion", "rut", "pendiente", "correo", "teléfono")
 
 def necesita_sql(prompt):
     p = prompt.lower()
@@ -500,7 +500,7 @@ if "proy_hist" not in st.session_state:
 if "proy_forecast" not in st.session_state:
     st.session_state.proy_forecast = None
 
-if st.button("🚀 Generar Predicción con IA", type="primary"):
+if st.button("Generar Predicción con IA", type="primary"):
     with st.spinner("Entrenando modelo Prophet y calculando proyección..."):
         try:
             df = cargar_historial()
@@ -534,7 +534,7 @@ st.divider()
 st.subheader("Carga de trabajo estimada")
 st.markdown("Estima cuántos proyectos empezarán en los próximos 3 meses, según la cantidad de proyectos de cada mes.")
 
-if st.button("Estimar carga de trabajo"):
+if st.button("Estimar carga de trabajo", type="primary"):
     with st.spinner("Calculando proyectos por mes..."):
         try:
             df_proy = cargar_proyectos_mensual()
